@@ -831,34 +831,63 @@ function makeT() {
   }
 }
 
-await testAsync('客户端模块导出 apply / inject，并注册右栏标签与两个插槽', async () => {
-  const shim = makeReactShim()
-  const client = loadClientModule(shim)
-  assert.equal(typeof client.apply, 'function')
-  assert.ok(Array.isArray(client.inject) && client.inject.includes('slots'))
+/** 右栏标签注册表替身：只记下注册过的定义。 */
+function makeTabRegistry(tabs) {
+  return {
+    register(definition) {
+      tabs.push(definition)
+      return () => {}
+    },
+  }
+}
 
+/**
+ * 客户端 ctx 替身。
+ *
+ * `inject` 按真实语义建模：依赖齐了才执行回调，服务后来才出现时补执行一次——
+ * 这正是「首帧空白、关开插件才恢复」那个 bug 要覆盖的路径。
+ */
+function makeClientCtx(services = {}) {
+  const state = { ...services }
   const tabs = []
   const slots = []
+  const seats = []
+  const disposers = []
+
+  const track = (dispose) => {
+    if (typeof dispose === 'function') disposers.push(dispose)
+    return typeof dispose === 'function' ? dispose : () => {}
+  }
+
+  const injected = () => ({
+    get(name) {
+      return state[name]
+    },
+    effect(fn) {
+      return track(fn())
+    },
+    slots: ctx.slots,
+  })
+
   const ctx = {
     effect(fn) {
-      const dispose = fn()
-      return typeof dispose === 'function' ? dispose : () => {}
+      return track(fn())
     },
     get(name) {
-      if (name === 'sidebarRightTabs') {
-        return {
-          register(definition) {
-            tabs.push(definition)
-            return () => {}
-          },
-        }
+      return state[name]
+    },
+    inject(deps, callback) {
+      const seat = { deps, callback, ran: false }
+      seats.push(seat)
+      if (deps.every((dep) => state[dep] !== undefined)) {
+        seat.ran = true
+        callback(injected())
       }
-      return undefined
+      return { dispose() {} }
     },
     slots: {
       inject(name, callback) {
-        const dispose = callback()
-        return typeof dispose === 'function' ? dispose : () => {}
+        return track(callback())
       },
       register(description, component) {
         slots.push({ description, component })
@@ -875,6 +904,36 @@ await testAsync('客户端模块导出 apply / inject，并注册右栏标签与
     },
   }
 
+  return {
+    ctx,
+    tabs,
+    slots,
+    seats,
+    disposers,
+    /** 模拟宿主晚一步 provide 某个服务：把等它的座位补跑一次。 */
+    provide(name, service) {
+      state[name] = service
+      for (const seat of seats) {
+        if (seat.ran) continue
+        if (!seat.deps.every((dep) => state[dep] !== undefined)) continue
+        seat.ran = true
+        seat.callback(injected())
+      }
+    },
+  }
+}
+
+await testAsync('客户端模块导出 apply / inject，并注册右栏标签与两个插槽', async () => {
+  const shim = makeReactShim()
+  const client = loadClientModule(shim)
+  assert.equal(typeof client.apply, 'function')
+  assert.ok(Array.isArray(client.inject) && client.inject.includes('slots'))
+
+  const harness = makeClientCtx()
+  harness.provide('sidebarRightTabs', makeTabRegistry(harness.tabs))
+  harness.provide('sidebarRight', { openTab() {} })
+  const { ctx, tabs, slots } = harness
+
   client.apply(ctx)
   assert.equal(tabs.length, 1, '应注册一个右栏标签')
   assert.equal(tabs[0].id, 'dsh-model-benchmark')
@@ -887,6 +946,38 @@ await testAsync('客户端模块导出 apply / inject，并注册右栏标签与
   assert.equal(slots[0].description.key, 'dsh-model-benchmark')
   assert.equal(slots[1].description.id, 'model-benchmark-open')
   assert.ok(slots[1].description.order >= 500, '入口要排在输入框那一组的末尾，紧挨模型选择器')
+})
+
+await testAsync('右栏服务晚一步提供时，标签照样注册（首帧不再空白）', async () => {
+  const client = loadClientModule(makeReactShim())
+  const { ctx, tabs, provide } = makeClientCtx()
+
+  client.apply(ctx)
+  assert.equal(tabs.length, 0, '服务还没提供时，标签不可能注册')
+
+  provide('sidebarRightTabs', makeTabRegistry(tabs))
+  assert.equal(tabs.length, 1, '服务一就绪就要把标签补注册上')
+  assert.equal(tabs[0].kind, 'model-benchmark')
+  assert.equal(tabs[0].id, 'dsh-model-benchmark', '正文插槽按 id 取，id 必须和 key 一致')
+})
+
+await testAsync('服务就绪前点了入口按钮，就绪后自动补开标签', async () => {
+  const client = loadClientModule(makeReactShim())
+  const { ctx, tabs, slots, provide } = makeClientCtx()
+
+  client.apply(ctx)
+  const entry = slots.find((row) => row.description.name === 'conversation.input.right')
+  assert.ok(entry, '输入框入口应该已注册')
+  await entry.description.inject().open()
+
+  const opened = []
+  provide('sidebarRightTabs', makeTabRegistry(tabs))
+  provide('sidebarRight', {
+    openTab(kind) {
+      opened.push(kind)
+    },
+  })
+  assert.deepEqual(opened, ['model-benchmark'], '哪怕服务晚到，那次点击也要补上')
 })
 
 await testAsync('面板在空数据下能渲染出空态而不是抛错', async () => {

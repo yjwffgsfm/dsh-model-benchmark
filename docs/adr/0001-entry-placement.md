@@ -14,6 +14,10 @@ composer 工具行适合承载「拿当前上下文去打开」的动作。
 
 - 面板本体注册为右侧栏标签（`sidebarRightTabs` + `sidebar.right.pane.tab`），
   同时在右栏 guide 里挂一张卡片作为正式入口。
+- 标签注册跟着服务走：`ctx.inject(['sidebarRightTabs'], …)`，而不是在 `apply` 里
+  `ctx.get` 读一次。右栏服务由宿主插件 provide，首帧加载时常常晚于本插件就绪；
+  一次性读取读不到就永久跳过，表现为侧栏 guide 里没有插件名、按钮点开是空白标签，
+  只有在插件管理里关开一次才恢复正常。`sidebarRight` 同样走座位，按钮打开时用活引用。
 - 常驻按钮注册在 `conversation.input.right`，`order: 900`（该组末尾），
   视觉上紧贴模型选择器左侧；按钮只留图标，靠 tooltip 说明。
 - 点击按钮时先请求宿主 `/api/dsh-model-benchmark/current`，把
