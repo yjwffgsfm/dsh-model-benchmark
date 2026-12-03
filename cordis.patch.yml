@@ -1,0 +1,14 @@
+# dsh-model-benchmark 的 bundle patch。
+#
+# 作用：把插件的宿主行插进 profile 的插件树。
+#   - id 必须等于包名，DSH 的 profile / 商城契约按它比对 entryId；
+#   - name 解析到包入口 lib/index.js（宿主半侧）；
+#   - 因为 package.json 声明了 dsh.client，模块系统会同时把本包扫描成
+#     浏览器插件，页面按 /plugins/dsh-model-benchmark/client.js 取到上半侧。
+#
+# 本文件由 DSH 在安装本包时自动叠加，不需要手工编辑；
+# 单独使用时把本行插进 profile 的 patch 层即可（id 必须与包名一致）。
+- insert:
+    - id: dsh-model-benchmark
+      name: 'dsh-model-benchmark'
+      config: {}

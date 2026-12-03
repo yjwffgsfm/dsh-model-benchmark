@@ -1,0 +1,60 @@
+{
+  "name": "dsh-model-benchmark",
+  "version": "0.1.0",
+  "description": "测 DSH 已接入的每个接口与模型的 TTFT、生成速度与缓存命中率，面板开在右侧栏。Benchmark first-token latency, throughput and cache hit rate for every provider/model wired into DSH, in a right-sidebar panel.",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": {
+      "default": "./lib/index.js"
+    },
+    "./client": {
+      "default": "./lib/client.js"
+    },
+    "./core": {
+      "default": "./lib/core.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "engines": {
+    "node": ">=20",
+    "dsh": ">=0.2.0-rc.1 <0.3.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-sidebar-right"
+      ]
+    },
+    "manifestVersion": 1
+  },
+  "icon": "./icon.svg",
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "icon.svg",
+    "docs",
+    "scripts",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "smoke": "node scripts/smoke.mjs",
+    "check": "node --check lib/core.js && node --check lib/index.js && node --check lib/client.js"
+  },
+  "keywords": [
+    "dsh",
+    "deepseekruntime",
+    "plugin",
+    "benchmark",
+    "ttft",
+    "throughput"
+  ],
+  "license": "MIT"
+}
