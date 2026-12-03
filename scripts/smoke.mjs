@@ -818,7 +818,7 @@ for (const key of [
   'clear', 'refresh', 'refresh', 'refreshing', 'message', 'error', 'footer', 'cancelHint',
   'showIdle', 'hideIdle', 'unregistered', 'groupError', 'loadFailed', 'noLlm', 'statusIdle',
   'statusDone', 'statusAborted', 'statusFailed', 'running', 'temperatureAuto', 'clickTab',
-  'usageMissing', 'estimated', 'ms', 'tpsUnit', 'tokens', 'usageMissing', 'modelUnregistered',
+  'usageMissing', 'estimated', 'sec', 'tpsUnit', 'tokens', 'usageMissing', 'modelUnregistered',
 ]) {
   dictionary[key] = key
 }
@@ -1044,7 +1044,7 @@ await testAsync('面板在有数据/有结果时渲染出模型名与指标', as
   assert.match(text, /Alpha/, '接口名应出现')
   assert.match(text, /Small/, '模型名应出现')
   assert.match(text, /alpha-small/, '模型 id 应出现')
-  assert.match(text, /200/, 'TTFT 应出现')
+  assert.match(text, /0\.2/, 'TTFT 应按秒展示（200ms → 0.2s）')
   assert.match(text, /40\.0/, '命中率应出现')
   assert.match(text, /原样重放命中 40%/, '汇总注脚应出现')
   assert.match(text, /\bstart\b/, '开始按钮必须渲染出可见文字')

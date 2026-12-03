@@ -11,10 +11,10 @@
 
 ## TTFT（首字延迟）
 
-- 定义：从发出请求，到收到**第一个非空增量**（`text-delta` 或 `reasoning-delta`）的毫秒数
+- 定义：从发出请求，到收到**第一个非空增量**（`text-delta` 或 `reasoning-delta`）的时间（内部按毫秒计时）
 - 包含：建连、TLS、排队、prefill
 - 不包含：后续解码时间
-- 输出单位：ms
+- 输出单位：s（保留一位小数）
 
 ## 输出 token 数
 
