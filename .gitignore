@@ -1,0 +1,37 @@
+# ── 依赖 ────────────────────────────────────────────
+node_modules/
+
+# ── 日志与临时文件 ──────────────────────────────────
+*.log
+npm-debug.log*
+pnpm-debug.log*
+yarn-error.log*
+*.tmp
+*.bak
+~$*
+.cache/
+
+# ── 构建与测试产物 ──────────────────────────────────
+dist/
+build/
+coverage/
+.nyc_output/
+*.tsbuildinfo
+
+# ── 测速结果与本地数据（每次跑都不一样，不入库）─────
+benchmark-results/
+*.bench.json
+
+# ── 环境变量与本地配置 ──────────────────────────────
+.env
+.env.*
+!.env.example
+*.local
+
+# ── 编辑器与系统 ────────────────────────────────────
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
