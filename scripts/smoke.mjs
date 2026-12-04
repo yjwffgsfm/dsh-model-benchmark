@@ -429,6 +429,31 @@ await testAsync('/health 报告 llm 可用', async () => {
   assert.equal(res.status, 200)
   assert.equal(res.json().ok, true)
   assert.equal(res.json().llm, true)
+  assert.deepEqual(
+    res.json().defaults,
+    {
+      runs: core.DEFAULTS.runs,
+      warmup: core.DEFAULTS.warmup,
+      maxTokens: core.DEFAULTS.maxTokens,
+      contextTokens: core.DEFAULTS.contextTokens,
+      mode: core.DEFAULTS.mode,
+      temperature: core.DEFAULTS.temperature,
+      question: core.DEFAULTS.question,
+    },
+    '未配置时应下发 core.DEFAULTS 的基线',
+  )
+})
+
+await testAsync('/health 下发的基线跟着 Config 的 default* 变', async () => {
+  const { ctx, routes } = makeCtx(makeLlm())
+  host.apply(ctx, { defaultRuns: 7, defaultWarmup: 2, defaultMaxTokens: 256, defaultContextTokens: 4000 })
+  const res = makeRes()
+  await routes.get(host.ROUTES.health)(makeReq(), res)
+  const defaults = res.json().defaults
+  assert.equal(defaults.runs, 7)
+  assert.equal(defaults.warmup, 2)
+  assert.equal(defaults.maxTokens, 256)
+  assert.equal(defaults.contextTokens, 4000)
 })
 
 await testAsync('/current 读出输入框当前选中的模型', async () => {
@@ -980,6 +1005,79 @@ await testAsync('服务就绪前点了入口按钮，就绪后自动补开标签
   assert.deepEqual(opened, ['model-benchmark'], '哪怕服务晚到，那次点击也要补上')
 })
 
+/** 右栏控制器替身：收起次数与展开状态。 */
+function makeRightController(expanded = false) {
+  const calls = { toggleExpanded: 0, openTab: [] }
+  const state = { expanded }
+  return {
+    calls,
+    isExpanded: () => state.expanded,
+    toggleExpanded() {
+      calls.toggleExpanded += 1
+      state.expanded = !state.expanded
+    },
+    openTab(kind) {
+      calls.openTab.push(kind)
+      state.expanded = true
+    },
+  }
+}
+
+/** 停掉用例留下的观察定时器，免得拖着进程不退出。 */
+function disposeAll(harness) {
+  for (const dispose of harness.disposers.splice(0)) {
+    try {
+      dispose()
+    } catch {
+      // 清理失败与用例结论无关
+    }
+  }
+}
+
+await testAsync('启动时右栏恢复成展开：自动收起一次', async () => {
+  const client = loadClientModule(makeReactShim())
+  const harness = makeClientCtx()
+  client.apply(harness.ctx)
+
+  const controller = makeRightController(true)
+  harness.provide('sidebarRight', controller)
+
+  assert.equal(controller.calls.toggleExpanded, 1, '宿主恢复出来的展开状态要收回去')
+  assert.equal(controller.isExpanded(), false, '收起之后应处于折叠状态')
+  disposeAll(harness)
+})
+
+await testAsync('启动时右栏本来就收起：不碰它', async () => {
+  const client = loadClientModule(makeReactShim())
+  const harness = makeClientCtx()
+  client.apply(harness.ctx)
+
+  const controller = makeRightController(false)
+  harness.provide('sidebarRight', controller)
+  await new Promise((resolve) => setTimeout(resolve, 250))
+
+  assert.equal(controller.calls.toggleExpanded, 0, '没展开就不该有收起动作')
+  disposeAll(harness)
+})
+
+await testAsync('用户亲手打开右栏后，启动收起不再跟它抢', async () => {
+  const client = loadClientModule(makeReactShim())
+  const harness = makeClientCtx()
+  client.apply(harness.ctx)
+
+  const entry = harness.slots.find((row) => row.description.name === 'conversation.input.right')
+  assert.ok(entry, '输入框入口应该已注册')
+  await entry.description.inject().open()
+
+  const controller = makeRightController(false)
+  harness.provide('sidebarRight', controller)
+  assert.deepEqual(controller.calls.openTab, ['model-benchmark'], '晚到的那次点击仍要补开')
+
+  await new Promise((resolve) => setTimeout(resolve, 250))
+  assert.equal(controller.calls.toggleExpanded, 0, '用户开过的面板不能被启动收起关掉')
+  disposeAll(harness)
+})
+
 await testAsync('面板在空数据下能渲染出空态而不是抛错', async () => {
   const shim = makeReactShim()
   const client = loadClientModule(shim)
@@ -1148,7 +1246,82 @@ await testAsync('上下文填 4k 时，请求体里的 contextTokens 是 4000', 
   assert.equal(captured[0].body.model, 'alpha-small')
 })
 
+await testAsync('面板参数的初始值来自宿主 /health 的 defaults', async () => {
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async () => ({
+    ok: true,
+    status: 200,
+    text: async () =>
+      JSON.stringify({
+        ok: true,
+        llm: true,
+        defaults: { mode: 'cache', runs: 7, warmup: 2, maxTokens: 256, contextTokens: 4000 },
+      }),
+  })
+  try {
+    const client = loadClientModule(makeReactShim())
+    const harness = makeClientCtx()
+    client.apply(harness.ctx)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    const tree = client.BenchPanel({ t: makeT() })
+    assert.ok(
+      findNode(tree, (node) => node.type === 'input' && node.props?.value === 7),
+      '测量次数应取宿主基线的 7',
+    )
+    assert.ok(
+      findNode(tree, (node) => node.type === 'input' && node.props?.value === 256),
+      '输出上限应取宿主基线的 256',
+    )
+    assert.ok(
+      findNode(tree, (node) => node.type === 'input' && node.props?.value === '4000'),
+      '上下文应取宿主基线的 4000',
+    )
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
 console.log('\nsource guards:')
+
+/** 宿主半侧与浏览器半侧的源码：注释洁净度与默认值一致性都在原文上查。 */
+const libSources = {
+  'lib/client.js': clientSource,
+  'lib/core.js': await fsp.readFile(new URL('../lib/core.js', import.meta.url), 'utf8'),
+  'lib/index.js': await fsp.readFile(new URL('../lib/index.js', import.meta.url), 'utf8'),
+}
+
+/** 注释里的叙述性词汇：出现即说明「当初如何」混进了只该写「现在如何」的地方。 */
+const NARRATIVE_WORDS = [
+  '以前', '之前', '原先', '曾经', '第一次', '第二次', '后来',
+  '改成', '临时', '旧版', '注释掉', '待删', 'HACK', 'FIXME', 'XXX',
+]
+
+test('面板参数初始值与 core.DEFAULTS 逐项一致', () => {
+  const start = clientSource.indexOf('const PANEL_DEFAULTS = {')
+  assert.ok(start > 0, '应能找到 PANEL_DEFAULTS')
+  const block = clientSource.slice(start, clientSource.indexOf('}', start))
+  const pairs = [...block.matchAll(/^\s+([A-Za-z][A-Za-z0-9]*):\s*(?:'([^']*)'|(\d+)),?\s*$/gm)]
+  assert.ok(pairs.length >= 5, `应解析出面板初始值，实际 ${pairs.length} 项`)
+  for (const [, key, text, num] of pairs) {
+    const value = text === undefined ? Number(num) : text
+    assert.equal(value, core.DEFAULTS[key], `面板初始值 ${key} 与 core.DEFAULTS 漂移`)
+  }
+})
+
+test('注释：无叙述性残留、无被注释的代码', () => {
+  const commentedCode = /^\s*(?:\/\/|\*)\s*(?:const|let|var|function|return|await|import|export|if|for|while)\b/
+  const offenders = []
+  for (const [file, source] of Object.entries(libSources)) {
+    source.split('\n').forEach((line, index) => {
+      if (!/^\s*(?:\/\/|\*|\/\*)/.test(line)) return
+      const word = NARRATIVE_WORDS.find((candidate) => line.includes(candidate))
+      if (word !== undefined) offenders.push(`${file}:${index + 1} 叙述词「${word}」`)
+      if (commentedCode.test(line)) offenders.push(`${file}:${index + 1} 被注释的代码`)
+    })
+  }
+  assert.deepEqual(offenders, [], '注释只写当前状态与约束，过程归 commit message 与 ADR')
+})
 
 /** 抽字典里的顶层键。 */
 function dictKeys(block) {
