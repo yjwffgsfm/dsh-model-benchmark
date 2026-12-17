@@ -1,8 +1,16 @@
 {
-  "name": "dsh-model-benchmark",
-  "version": "0.1.0",
+  "name": "@yjwffgsfm/dsh-model-benchmark",
+  "version": "1.0.0",
   "description": "测 DSH 已接入的每个接口与模型的 TTFT、生成速度与缓存命中率，面板开在右侧栏。Benchmark first-token latency, throughput and cache hit rate for every provider/model wired into DSH, in a right-sidebar panel.",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yjwffgsfm/dsh-model-benchmark.git"
+  },
+  "homepage": "https://github.com/yjwffgsfm/dsh-model-benchmark#readme",
+  "bugs": {
+    "url": "https://github.com/yjwffgsfm/dsh-model-benchmark/issues"
+  },
   "main": "lib/index.js",
   "exports": {
     ".": {
@@ -18,7 +26,7 @@
   },
   "engines": {
     "node": ">=20",
-    "dsh": ">=0.2.0-rc.1 <0.3.0"
+    "dsh": ">=0.3.0-rc.1 <0.4.0"
   },
   "dsh": {
     "bundle": {

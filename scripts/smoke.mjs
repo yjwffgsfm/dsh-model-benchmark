@@ -714,7 +714,7 @@ await testAsync('客户端断开时 abort 上游并结束响应', async () => {
 
 console.log('\nclient:')
 
-const clientSource = await fsp.readFile(new URL('../lib/client.js', import.meta.url), 'utf8')
+const clientSource = (await fsp.readFile(new URL('../lib/client.js', import.meta.url), 'utf8')).replace(/\r\n/g, '\n')
 
 /** 极简 React 替身：只要能把无 JSX 的元素树搭出来就够了。 */
 function makeReactShim(bag = []) {
@@ -829,7 +829,7 @@ function loadClientModule(reactShim) {
   const run = new Function('window', 'console', clientSource)
   run(fakeWindow, { warn() {}, log() {}, error() {} })
   assert.ok(definition, '客户端模块应调用 window.__ModuleLoader__.load')
-  assert.equal(definition.id, 'dsh-model-benchmark')
+  assert.equal(definition.id, '@yjwffgsfm/dsh-model-benchmark')
   return definition.factory(requireShim)
 }
 
