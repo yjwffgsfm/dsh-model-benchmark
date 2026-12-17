@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Model benchmark",
+    "description": "Measures first-token latency, throughput and cache hit rate for models connected to DSH from a right-sidebar panel, reusing host credentials; results can be exported."
+  }
+}
