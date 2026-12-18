@@ -23,7 +23,7 @@ composer 工具行适合承载「拿当前上下文去打开」的动作。
 - 点击按钮时先请求宿主 `/api/dsh-model-benchmark/current`，把
   `{provider, model}` 推给面板（模块级 `targetBus`），再打开右栏标签；
   面板晚挂载也能取到现值，已挂载则立刻切换。
-- 曾放在 `sidebar.footer.action`（侧栏底部）。撤掉的原因：那里离模型选择器太远，
+- 不放在 `sidebar.footer.action`（侧栏底部）：那里离模型选择器太远，
   「带着当前模型打开」这条动作用不上它。
 
 ## 后果

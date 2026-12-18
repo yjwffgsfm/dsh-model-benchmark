@@ -2,10 +2,10 @@
 
 ## 背景
 
-参数区的初始值原本写在浏览器半侧的 `PANEL_DEFAULTS` 里，与 `core.DEFAULTS` 数值相同。
-宿主 Config 另有 `defaultRuns` / `defaultWarmup` / `defaultMaxTokens` / `defaultContextTokens`
-四项，合成 `settings.defaults` 后只在请求缺字段时兜底——而面板每次都把全部字段传上去，
-所以这四项对面板的实际行为没有影响。
+参数区的初始值来自浏览器半侧的 `PANEL_DEFAULTS`，与 `core.DEFAULTS` 数值相同。
+宿主 Config 的 `defaultRuns` / `defaultWarmup` / `defaultMaxTokens` / `defaultContextTokens`
+合成 `settings.defaults` 后只在请求缺字段时生效，而面板每次都把全部字段传上去，
+因此需要把这四项下发给面板，让插件设置真正决定初始值。
 
 两份常量并存，违反「单一事实来源」：宿主侧改了默认值，面板不跟随，只能靠人记得同步。
 

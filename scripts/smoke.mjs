@@ -224,6 +224,23 @@ test('buildPlan both：先测速段再缓存段，两段都带 phase', () => {
   assert.equal(steps[3].maxTokens, 16, '缓存段固定 16')
 })
 
+test('buildPlan both：缓存段用独立 tag，冷启动不继承测速段的预热', () => {
+  const steps = core.buildPlan({
+    mode: 'both',
+    runs: 1,
+    warmup: 1,
+    maxTokens: 64,
+    contextTokens: 4000,
+    question: 'q',
+    tag: 'speed-tag',
+    cacheTag: 'cache-tag',
+  })
+  assert.match(steps[0].prompt, /段落编号speed-tag/)
+  assert.match(steps[2].prompt, /段落编号cache-tag/)
+  assert.notEqual(steps[0].prompt, steps[2].prompt)
+  assert.equal(steps[2].prompt, steps[3].prompt, '缓存段冷启动必须与重放同一条 prompt')
+})
+
 test('summarize both：TTFT/TPS 取测速段，命中率取缓存段', () => {
   const summary = core.summarize('both', [
     { ok: true, warm: true, phase: 'speed', mode: '预热', ttftMs: 900, tps: 90 },
@@ -279,7 +296,7 @@ test('computeRunRow：TTFT / TPS / TPOT / 命中率', () => {
     tLast: 1800,
     tEnd: 1850,
     deltas: 101,
-    usage: { inputTokens: 1000, outputTokens: 101, cacheReadTokens: 800 },
+    usage: { inputTokens: 200, outputTokens: 101, cacheReadTokens: 800 },
     finish: 'stop',
   })
   assert.equal(row.ok, true)
@@ -292,7 +309,7 @@ test('computeRunRow：TTFT / TPS / TPOT / 命中率', () => {
   assert.equal(row.estimated, false)
 })
 
-test('computeRunRow：inputTokens 只报未命中时把命中补进分母', () => {
+test('computeRunRow：prompt 总数是互斥三段之和，命中率不超 100%', () => {
   const row = core.computeRunRow({
     t0: 0,
     tFirst: 100,
@@ -301,9 +318,34 @@ test('computeRunRow：inputTokens 只报未命中时把命中补进分母', () =
     deltas: 133,
     usage: { inputTokens: 91, outputTokens: 133, cacheReadTokens: 3328, cacheWriteTokens: 0 },
   })
-  assert.equal(row.promptTokens, 3419, '分母应是 91 + 3328')
+  assert.equal(row.promptTokens, 3419, '分母应是 inputTokens + cacheReadTokens + cacheWriteTokens')
   assert.ok(Math.abs(row.hitRate - (100 * 3328) / 3419) < 1e-9, `hitRate=${row.hitRate}`)
   assert.ok(row.hitRate <= 100, '命中率不可能超过 100%')
+})
+
+test('computeRunRow：冷启动写入、重放命中与未命中输入都计入分母', () => {
+  const base = { t0: 0, tFirst: 100, tLast: 400, tEnd: 410, deltas: 100, finish: 'stop' }
+  const cold = core.computeRunRow({
+    ...base,
+    usage: { inputTokens: 2000, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 2000 },
+  })
+  assert.equal(cold.promptTokens, 4000)
+  assert.equal(cold.hitRate, 0)
+
+  const replay = core.computeRunRow({
+    ...base,
+    usage: { inputTokens: 2000, outputTokens: 100, cacheReadTokens: 2000, cacheWriteTokens: 0 },
+  })
+  assert.equal(replay.uncachedInputTokens, 2000)
+  assert.equal(replay.promptTokens, 4000)
+  assert.equal(replay.hitRate, 50)
+
+  const highHit = core.computeRunRow({
+    ...base,
+    usage: { inputTokens: 400, outputTokens: 100, cacheReadTokens: 3600 },
+  })
+  assert.equal(highHit.promptTokens, 4000)
+  assert.equal(highHit.hitRate, 90)
 })
 
 test('computeRunRow：增量挤在 1~2ms 内按整段估算', () => {
@@ -398,6 +440,29 @@ test('summarize：接口不上报缓存字段时明说算不出来', () => {
   const summary = core.summarize('cache', [{ ok: true, mode: '原样重放 1', hitRate: null }])
   assert.equal(summary.hitRate, null)
   assert.match(summary.note, /没有上报缓存字段/)
+})
+
+test('summarize：成功重放未报命中字段但接口会上报时按 0 计', () => {
+  const summary = core.summarize('cache', [
+    { ok: true, mode: '冷启动', hit: 0, hitRate: 0, ttftMs: 900 },
+    { ok: true, mode: '原样重放 1', hit: null, hitRate: null, ttftMs: 200 },
+  ])
+  assert.equal(summary.hitRate, 0)
+  assert.match(summary.note, /原样重放命中 0/)
+})
+
+test('summarize：失败行不计作命中 0，也不据此下结论', () => {
+  const summary = core.summarize('cache', [
+    { ok: true, mode: '冷启动', hit: 0, hitRate: 0, ttftMs: 900, tps: 1 },
+    { ok: false, mode: '原样重放 1', hit: null, hitRate: null, error: 'boom' },
+    { ok: false, mode: '换尾部 A', hit: null, hitRate: null, error: 'boom' },
+    { ok: true, mode: '换尾部 B', hit: 900, hitRate: 90, ttftMs: 200, tps: 1 },
+    { ok: false, mode: '换前缀对照', hit: null, hitRate: null, error: 'boom' },
+  ])
+  assert.equal(summary.hitRate, null)
+  assert.match(summary.note, /没有成功的原样重放样本/)
+  assert.doesNotMatch(summary.note, /没有上报缓存字段/)
+  assert.doesNotMatch(summary.note, /前缀切片|整段哈希|对照组正常/)
 })
 
 test('sseFrame 是可解析的单行 data 帧', () => {
@@ -534,6 +599,19 @@ await testAsync('非本机请求一律 403', async () => {
   assert.equal(res.json().ok, false)
 })
 
+await testAsync('跨源 GET 与带外站 Origin 的请求一律 403', async () => {
+  const { ctx, routes } = makeCtx(makeLlm())
+  host.apply(ctx, {})
+
+  const crossSite = makeRes()
+  await routes.get(host.ROUTES.targets)(makeReq({ headers: { 'sec-fetch-site': 'cross-site' } }), crossSite)
+  assert.equal(crossSite.status, 403)
+
+  const badOrigin = makeRes()
+  await routes.get(host.ROUTES.history)(makeReq({ headers: { origin: 'https://evil.example' } }), badOrigin)
+  assert.equal(badOrigin.status, 403)
+})
+
 await testAsync('/run 的守卫：方法、content-type、跨源', async () => {
   const { ctx, routes } = makeCtx(makeLlm())
   host.apply(ctx, {})
@@ -600,7 +678,7 @@ await testAsync('/run 正常跑完：SSE 帧齐全、结算成 ok 行、落盘�
   assert.equal(row.ok, true)
   assert.ok(row.ttftMs > 0, `ttft 应 > 0，实际 ${row.ttftMs}`)
   assert.equal(row.outTokens, 2)
-  assert.equal(row.hitRate, 25)
+  assert.equal(row.hitRate, 20)
   const summary = frames.find((frame) => frame.type === 'summary')
   assert.ok(summary.ttftMs > 0)
 
@@ -619,6 +697,48 @@ await testAsync('/run 正常跑完：SSE 帧齐全、结算成 ok 行、落盘�
   const afterClear = makeRes()
   await routes.get(host.ROUTES.history)(makeReq(), afterClear)
   assert.equal(afterClear.json().rows.length, 0)
+})
+
+await testAsync('/run 按互斥三段结算 prompt 总数，冷启动写入与重放命中都不丢', async () => {
+  const base = makeLlm()
+  const usages = [
+    { inputTokens: 700, outputTokens: 16, cacheWriteTokens: 300 },
+    { inputTokens: 700, outputTokens: 16, cacheReadTokens: 300 },
+    { inputTokens: 700, outputTokens: 16, cacheReadTokens: 300 },
+    { inputTokens: 700, outputTokens: 16, cacheReadTokens: 300 },
+    { inputTokens: 50, outputTokens: 16 },
+  ]
+  let call = 0
+  const llm = {
+    ...base,
+    async *stream() {
+      const usage = usages[call++] ?? usages[usages.length - 1]
+      yield { type: 'text-delta', index: 0, text: '甲' }
+      await new Promise((resolve) => setTimeout(resolve, 3))
+      yield { type: 'text-delta', index: 0, text: '乙' }
+      yield { type: 'usage', usage }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  }
+  const { ctx, routes } = makeCtx(llm)
+  host.apply(ctx, {})
+  const res = makeRes()
+  await routes.get(host.ROUTES.run)(
+    makeReq({
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: { provider: 'alpha', model: 'alpha-small', mode: 'cache', runs: 1, warmup: 0 },
+    }),
+    res,
+  )
+  const rows = res.frames().filter((frame) => frame.type === 'row').map((frame) => frame.row)
+  assert.equal(rows[0].mode, '冷启动')
+  assert.equal(rows[0].promptTokens, 1000)
+  assert.equal(rows[1].mode, '原样重放 1')
+  assert.equal(rows[1].promptTokens, 1000, '分母应把未命中输入与命中分别相加')
+  assert.equal(rows[1].hitRate, 30)
+  assert.equal(rows[4].mode, '换前缀对照')
+  assert.equal(rows[4].promptTokens, 50)
 })
 
 await testAsync('/run 上游异常变成错误行，一轮不会挂掉', async () => {
@@ -673,6 +793,44 @@ await testAsync('并发第二轮直接 409', async () => {
   // 收尾：让第一轮跑完，别留悬挂的 promise
   release()
   await pending
+  assert.ok(first.frames().some((frame) => frame.type === 'done'))
+})
+
+await testAsync('/run 读取请求体期间就占住运行位，清空历史也被挡下', async () => {
+  const { ctx, routes } = makeCtx(makeLlm())
+  host.apply(ctx, {})
+  const run = routes.get(host.ROUTES.run)
+
+  const slowReq = new Readable({ read() {} })
+  slowReq.method = 'POST'
+  slowReq.headers = { 'content-type': 'application/json' }
+  slowReq.url = '/'
+  slowReq.socket = { remoteAddress: '127.0.0.1' }
+  const first = makeRes()
+  const pending = run(slowReq, first)
+
+  const second = makeRes()
+  await run(
+    makeReq({
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: { provider: 'alpha', model: 'alpha-small', mode: 'speed', runs: 1, warmup: 0 },
+    }),
+    second,
+  )
+  assert.equal(second.status, 409, '第一轮还在收请求体时第二轮也必须被拒绝')
+
+  const cleared = makeRes()
+  await routes.get(host.ROUTES.historyClear)(
+    makeReq({ method: 'POST', headers: { 'content-type': 'application/json' }, body: {} }),
+    cleared,
+  )
+  assert.equal(cleared.status, 409, '运行期间的清空请求应被拒绝')
+
+  slowReq.push(JSON.stringify({ provider: 'alpha', model: 'alpha-small', mode: 'speed', runs: 1, warmup: 0 }))
+  slowReq.push(null)
+  await pending
+  assert.equal(first.status, 200)
   assert.ok(first.frames().some((frame) => frame.type === 'done'))
 })
 
@@ -869,8 +1027,7 @@ function makeTabRegistry(tabs) {
 /**
  * 客户端 ctx 替身。
  *
- * `inject` 按真实语义建模：依赖齐了才执行回调，服务后来才出现时补执行一次——
- * 这正是「首帧空白、关开插件才恢复」那个 bug 要覆盖的路径。
+ * `inject` 按真实语义建模：依赖齐了才执行回调，服务晚到时补执行一次。
  */
 function makeClientCtx(services = {}) {
   const state = { ...services }
@@ -946,6 +1103,19 @@ function makeClientCtx(services = {}) {
       }
     },
   }
+}
+
+function panelFromHarness(harness) {
+  const entry = harness.slots.find((row) => row.description.name === 'sidebar.right.pane.tab')
+  assert.ok(entry && typeof entry.component === 'function', '应注册右栏面板组件')
+  return entry.component
+}
+
+function loadPanel(shim) {
+  const client = loadClientModule(shim)
+  const harness = makeClientCtx()
+  client.apply(harness.ctx)
+  return { Panel: panelFromHarness(harness), harness }
 }
 
 await testAsync('客户端模块导出 apply / inject，并注册右栏标签与两个插槽', async () => {
@@ -1080,11 +1250,12 @@ await testAsync('用户亲手打开右栏后，启动收起不再跟它抢', asy
 
 await testAsync('面板在空数据下能渲染出空态而不是抛错', async () => {
   const shim = makeReactShim()
-  const client = loadClientModule(shim)
+  const { Panel, harness } = loadPanel(shim)
   shim.reset()
-  const tree = client.BenchPanel({ t: makeT() })
+  const tree = Panel({ t: makeT() })
   const text = flattenText(tree).join(' ')
   assert.match(text, /noProviders|…/, `空态文案缺失：${text.slice(0, 200)}`)
+  disposeAll(harness)
 })
 
 await testAsync('面板在有数据/有结果时渲染出模型名与指标', async () => {
@@ -1135,9 +1306,9 @@ await testAsync('面板在有数据/有结果时渲染出模型名与指标', as
   bag[16] = { ttftMs: 200, tps: 50, hitRate: 40, failed: 0, note: '原样重放命中 40%' }
 
   const shim = makeReactShim(bag)
-  const client = loadClientModule(shim)
+  const { Panel, harness } = loadPanel(shim)
   shim.reset()
-  const tree = client.BenchPanel({ t: makeT() })
+  const tree = Panel({ t: makeT() })
   const text = flattenText(tree).join(' ')
   assert.match(text, /Alpha/, '接口名应出现')
   assert.match(text, /Small/, '模型名应出现')
@@ -1149,6 +1320,7 @@ await testAsync('面板在有数据/有结果时渲染出模型名与指标', as
   assert.ok(collectClasses(tree).includes('mbm-btn'), '动作行应渲染按钮')
   assert.doesNotMatch(text, /Big/, '模型选择器默认折叠，别的模型不该占着位置')
   assert.match(text, /Small/, '折叠时应显示当前选中的模型名')
+  disposeAll(harness)
 })
 
 await testAsync('点开模型选择器后才渲染搜索框与完整列表', async () => {
@@ -1178,15 +1350,16 @@ await testAsync('点开模型选择器后才渲染搜索框与完整列表', asy
   bag[4] = true // pickerOpen
 
   const shim = makeReactShim(bag)
-  const client = loadClientModule(shim)
+  const { Panel, harness } = loadPanel(shim)
   shim.reset()
-  const tree = client.BenchPanel({ t: makeT() })
+  const tree = Panel({ t: makeT() })
   const text = flattenText(tree).join(' ')
   assert.match(text, /Big/, '展开后应列出全部模型')
   const classes = collectClasses(tree)
   assert.ok(classes.includes('mbm-models'), '展开后应出现模型列表')
   assert.ok(collectTags(tree).includes('input'), '展开后那一行本身应变成输入框')
   assert.ok(!classes.includes('mbm-input'), '展开时不应额外渲染搜索框')
+  disposeAll(harness)
 })
 
 await testAsync('上下文填 4k 时，请求体里的 contextTokens 是 4000', async () => {
@@ -1214,9 +1387,9 @@ await testAsync('上下文填 4k 时，请求体里的 contextTokens 是 4000', 
   bag[10] = '' // temperature
 
   const shim = makeReactShim(bag)
-  const client = loadClientModule(shim)
+  const { Panel, harness } = loadPanel(shim)
   shim.reset()
-  const tree = client.BenchPanel({ t: makeT() })
+  const tree = Panel({ t: makeT() })
 
   const startButton = findNode(
     tree,
@@ -1244,6 +1417,7 @@ await testAsync('上下文填 4k 时，请求体里的 contextTokens 是 4000', 
   assert.equal(captured[0].body.contextTokens, 4000)
   assert.equal(captured[0].body.provider, 'alpha')
   assert.equal(captured[0].body.model, 'alpha-small')
+  disposeAll(harness)
 })
 
 await testAsync('面板参数的初始值来自宿主 /health 的 defaults', async () => {
@@ -1264,7 +1438,7 @@ await testAsync('面板参数的初始值来自宿主 /health 的 defaults', asy
     client.apply(harness.ctx)
     await new Promise((resolve) => setTimeout(resolve, 20))
 
-    const tree = client.BenchPanel({ t: makeT() })
+    const tree = panelFromHarness(harness)({ t: makeT() })
     assert.ok(
       findNode(tree, (node) => node.type === 'input' && node.props?.value === 7),
       '测量次数应取宿主基线的 7',
@@ -1291,7 +1465,7 @@ const libSources = {
   'lib/index.js': await fsp.readFile(new URL('../lib/index.js', import.meta.url), 'utf8'),
 }
 
-/** 注释里的叙述性词汇：出现即说明「当初如何」混进了只该写「现在如何」的地方。 */
+/** 源码注释只描述当前状态与约束，不记录过程。 */
 const NARRATIVE_WORDS = [
   '以前', '之前', '原先', '曾经', '第一次', '第二次', '后来',
   '改成', '临时', '旧版', '注释掉', '待删', 'HACK', 'FIXME', 'XXX',
