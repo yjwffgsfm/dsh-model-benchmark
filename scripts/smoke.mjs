@@ -348,7 +348,7 @@ test('computeRunRow：冷启动写入、重放命中与未命中输入都计入�
   assert.equal(highHit.hitRate, 90)
 })
 
-test('computeRunRow：增量挤在 1~2ms 内按整段估算', () => {
+test('computeRunRow：增量挤在 1~2ms 内不估算速度', () => {
   const row = core.computeRunRow({
     t0: 0,
     tFirst: 2482,
@@ -357,11 +357,17 @@ test('computeRunRow：增量挤在 1~2ms 内按整段估算', () => {
     deltas: 30,
     usage: { inputTokens: 3419, outputTokens: 120 },
   })
+  assert.equal(row.ok, true)
   assert.equal(row.estimated, true)
-  assert.ok(Math.abs(row.tps - 119 / 0.257) < 1e-9, `tps=${row.tps}`)
+  assert.equal(row.tps, null)
+  assert.equal(row.tpotMs, null)
+  assert.equal(row.ttftMs, 2482)
+  assert.equal(row.totalMs, 2739)
+  assert.equal(row.outTokens, 120)
+  assert.equal(row.error, '')
 })
 
-test('computeRunRow：整段一次性到达改用总时长并标记估算', () => {
+test('computeRunRow：整段一次性到达保留指标但不估算速度', () => {
   const row = core.computeRunRow({
     t0: 0,
     tFirst: 300,
@@ -370,9 +376,34 @@ test('computeRunRow：整段一次性到达改用总时长并标记估算', () =
     deltas: 3,
     usage: { inputTokens: 10, outputTokens: 3 },
   })
+  assert.equal(row.ok, true)
   assert.equal(row.estimated, true)
-  assert.ok(Math.abs(row.tps - 2 / 0.2) < 1e-9, `tps=${row.tps}`)
+  assert.equal(row.tps, null)
+  assert.equal(row.tpotMs, null)
+  assert.equal(row.ttftMs, 300)
+  assert.equal(row.totalMs, 500)
+  assert.equal(row.outTokens, 3)
   assert.equal(row.hitRate, null)
+})
+
+test('computeRunRow：58919 tok/s 假值样本的速度为 null', () => {
+  const row = core.computeRunRow({
+    t0: 0,
+    tFirst: 3011.7023,
+    tLast: 3011.8,
+    tEnd: 3016.2,
+    deltas: 3,
+    usage: { inputTokens: 3419, outputTokens: 266 },
+    finish: 'stop',
+  })
+  assert.equal(row.ok, true)
+  assert.equal(row.estimated, true)
+  assert.equal(row.tps, null)
+  assert.equal(row.tpotMs, null)
+  assert.equal(row.outTokens, 266)
+  assert.equal(row.deltas, 3)
+  assert.ok(Math.abs(row.ttftMs - 3011.7023) < 1e-9)
+  assert.ok(Math.abs(row.totalMs - 3016.2) < 1e-9)
 })
 
 test('computeRunRow：错误终止块与异常都落成错误行', () => {
@@ -403,6 +434,59 @@ test('summarize：speed 只取测量行中位数', () => {
   assert.equal(summary.ttftMs, 300)
   assert.equal(summary.tps, 150)
   assert.equal(summary.failed, 1)
+})
+
+test('summarize：全部 estimated 时 TPS 为 null 并说明不可测', () => {
+  const summary = core.summarize('speed', [
+    { ok: true, warm: false, estimated: true, ttftMs: 3011.7, totalMs: 3016.2, tps: null, tpotMs: null },
+    { ok: true, warm: false, estimated: true, ttftMs: 2800, totalMs: 2900, tps: null, tpotMs: null },
+    { ok: false, warm: false, estimated: false, ttftMs: null, tps: null, error: 'x' },
+  ])
+  assert.equal(summary.tps, null)
+  assert.ok(Math.abs(summary.ttftMs - 2905.85) < 1e-9)
+  assert.match(summary.note, /整段一次性到达/)
+  assert.match(summary.note, /生成速度不可测/)
+  assert.match(summary.note, /TTFT 含整段等待/)
+})
+
+test('summarize：TPS 中位数只取可测样本，带数值的 estimated 行也剔除', () => {
+  const summary = core.summarize('speed', [
+    { ok: true, warm: true, estimated: false, ttftMs: 9999, tps: 9999 },
+    { ok: true, warm: false, estimated: false, ttftMs: 200, tps: 100 },
+    { ok: true, warm: false, estimated: true, ttftMs: 300, tps: 58919 },
+    { ok: true, warm: false, estimated: false, ttftMs: 400, tps: 200 },
+  ])
+  assert.equal(summary.tps, 150)
+  assert.match(summary.note, /生成速度不可测/)
+})
+
+test('summarize：cache 回放与 both 测速段剔除 estimated 行并提示', () => {
+  const cache = core.summarize('cache', [
+    { ok: true, mode: '冷启动', ttftMs: 800, hitRate: 0 },
+    { ok: true, mode: '原样重放 1', ttftMs: 200, hitRate: 90, estimated: false, tps: 100 },
+    { ok: true, mode: '原样重放 2', ttftMs: 300, hitRate: 90, estimated: true, tps: 58919 },
+    { ok: true, mode: '原样重放 3', ttftMs: 250, hitRate: 90, estimated: false, tps: 200 },
+  ])
+  assert.equal(cache.hitRate, 90)
+  assert.equal(cache.tps, 150)
+  assert.match(cache.note, /生成速度不可测/)
+  assert.match(cache.note, /TTFT 含整段等待/)
+
+  const cacheOnlyEstimated = core.summarize('cache', [
+    { ok: true, mode: '原样重放 1', ttftMs: 200, hitRate: 90, estimated: true, tps: 58919 },
+  ])
+  assert.equal(cacheOnlyEstimated.tps, null)
+  assert.match(cacheOnlyEstimated.note, /生成速度不可测/)
+
+  const both = core.summarize('both', [
+    { ok: true, warm: false, phase: 'speed', mode: '测速', ttftMs: 400, estimated: false, tps: 100 },
+    { ok: true, warm: false, phase: 'speed', mode: '测速', ttftMs: 300, estimated: true, tps: 58919 },
+    { ok: true, warm: false, phase: 'speed', mode: '测速', ttftMs: 350, estimated: false, tps: 200 },
+    { ok: true, warm: false, phase: 'cache', mode: '原样重放 1', ttftMs: 200, hitRate: 90, estimated: true, tps: 58919 },
+  ])
+  assert.equal(both.tps, 150)
+  assert.match(both.note, /生成速度不可测/)
+  assert.match(both.note, /TTFT 含整段等待/)
 })
 
 test('summarize：cache 命中率取重放中位数并给结论', () => {
